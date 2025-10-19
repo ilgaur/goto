@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 
 	"goto/internal/core"
@@ -46,6 +48,8 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runCreate(args[1:], manager, stdout, stderr)
 	case "rm":
 		return runRemove(args[1:], manager, stdin, stdout, stderr)
+	case "__complete":
+		return runComplete(args[1:], manager, stdout, stderr)
 	default:
 		return runNavigate(args, manager, stdout, stderr)
 	}
@@ -347,6 +351,148 @@ func runRemove(args []string, manager core.Manager, stdin io.Reader, stdout, std
 	return 0
 }
 
+func runComplete(args []string, manager core.Manager, stdout, stderr io.Writer) int {
+	if len(args) < 2 {
+		return 1
+	}
+
+	index, err := strconv.Atoi(args[0])
+	if err != nil || index < 0 {
+		return 1
+	}
+
+	words := args[1:]
+	if index > len(words) {
+		index = len(words)
+	}
+
+	current := ""
+	if index < len(words) {
+		current = words[index]
+	}
+
+	prev := ""
+	if index > 0 && index-1 < len(words) {
+		prev = words[index-1]
+	}
+
+	workspaceExpecting := prev == "--workspace" || prev == "-w"
+
+	workspace := defaultWorkspace
+	for i := 1; i < len(words); i++ {
+		token := words[i]
+		if token == "--workspace" || token == "-w" {
+			if i+1 < len(words) {
+				if i+1 == index {
+					break
+				}
+				val := words[i+1]
+				if core.ValidateName(val) {
+					workspace = val
+				}
+			}
+			i++
+			continue
+		}
+	}
+
+	tokensUntilCurrent := words[1:]
+	if index < len(words) {
+		tokensUntilCurrent = words[1:index]
+	}
+
+	subcommand := ""
+	for _, token := range tokensUntilCurrent {
+		switch token {
+		case "create", "rm", "list", "ls", "init", "help":
+			subcommand = token
+			break
+		}
+		if subcommand != "" {
+			break
+		}
+	}
+
+	suggestions := completeSuggestions(subcommand, workspace, workspaceExpecting, current, manager)
+	for _, item := range suggestions {
+		fmt.Fprintln(stdout, item)
+	}
+	return 0
+}
+
+func completeSuggestions(subcommand, workspace string, workspaceExpecting bool, current string, manager core.Manager) []string {
+	if subcommand == "ls" {
+		subcommand = "list"
+	}
+
+	accumulator := make(map[string]struct{})
+	addMatches := func(items []string) {
+		for _, item := range items {
+			if strings.HasPrefix(item, current) {
+				accumulator[item] = struct{}{}
+			}
+		}
+	}
+
+	workspaces := safeListWorkspaces(manager)
+
+	if workspaceExpecting {
+		addMatches(workspaces)
+		return mapKeys(accumulator)
+	}
+
+	defaultProjects := safeListProjects(manager, workspace)
+
+	switch subcommand {
+	case "":
+		addMatches([]string{"create", "list", "ls", "rm", "help", "init", "--help", "-h"})
+		addMatches(workspaces)
+		addMatches(defaultProjects)
+	case "create":
+		addMatches([]string{"--workspace", "-w"})
+		addMatches(defaultProjects)
+	case "rm":
+		addMatches([]string{"--workspace", "-w"})
+		addMatches(defaultProjects)
+	case "list":
+		addMatches([]string{"--workspace", "-w", "--workspaces"})
+		addMatches(defaultProjects)
+	}
+
+	return mapKeys(accumulator)
+}
+
+func safeListWorkspaces(manager core.Manager) []string {
+	items, err := manager.ListWorkspaces()
+	if err != nil {
+		return []string{}
+	}
+	return items
+}
+
+func safeListProjects(manager core.Manager, workspace string) []string {
+	if !core.ValidateName(workspace) {
+		return []string{}
+	}
+	items, err := manager.ListProjects(workspace)
+	if err != nil {
+		return []string{}
+	}
+	return items
+}
+
+func mapKeys(m map[string]struct{}) []string {
+	if len(m) == 0 {
+		return []string{}
+	}
+	keys := make([]string, 0, len(m))
+	for key := range m {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
 func confirm(reader *bufio.Reader, stdout io.Writer, key string) (bool, error) {
 	fmt.Fprintf(stdout, "Type %q to confirm: ", key)
 	text, err := reader.ReadString('\n')
@@ -405,5 +551,22 @@ func printInit(w io.Writer) {
     printf '%s\n' "$destination"
   fi
 }
+
+_goto_complete() {
+  if [[ -n "$BASH_VERSION" ]]; then
+    local words=("${COMP_WORDS[@]}")
+    local cword="${COMP_CWORD}"
+    COMPREPLY=($(command goto __complete "$cword" "${words[@]}"))
+  elif [[ -n "$ZSH_VERSION" ]]; then
+    local cword="$CURRENT"
+    reply=($(command goto __complete "$cword" "${words[@]}"))
+  fi
+}
+
+if [[ -n "$BASH_VERSION" ]]; then
+  complete -F _goto_complete goto
+elif [[ -n "$ZSH_VERSION" ]]; then
+  compctl -K _goto_complete goto
+fi
 `)
 }
