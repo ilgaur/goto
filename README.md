@@ -8,7 +8,7 @@ make build     # builds bin/goto
 make test      # runs go test ./...
 ```
 
-Add the printed `export PATH=…` and `goto()` function to your shell RC, then reload. Tab completion is included.
+Add the printed `export PATH=…` and `goto()` function to your shell RC and then reload. Tab completion is included.
 
 ## Usage
 
